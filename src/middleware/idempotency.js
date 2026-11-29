@@ -6,7 +6,7 @@ const requireIdempotency = (operation) => async (req, res, next) => {
   if (!key) return res.status(400).json({ success: false, message: "Idempotency-Key is required for this agent write operation" });
   if (key.length > 200) return res.status(400).json({ success: false, message: "Idempotency-Key is too long" });
   const key_hash = crypto.createHash("sha256").update(key).digest("hex");
-  const filter = { api_key_id: req.agentKey._id, acting_user_id: req.delegatedUser._id, operation, key_hash };
+  const filter = { api_key_id: req.agentKey._id, acting_user_id: req.delegatedUser?._id || null, operation, key_hash };
   try {
     const existing = await AgentIdempotencyKey.findOne(filter);
     if (existing?.state === "completed") return res.status(existing.status_code || 200).json(existing.response);

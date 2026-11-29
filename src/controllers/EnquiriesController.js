@@ -2,6 +2,8 @@ const Enquiry = require("../models/Enquiries");
 const Property = require("../models/propertymodels");
 const House = require("../models/HouseModel");
 const User = require("../models/UserModel");
+const { userRoles } = require("../services/accessControl");
+const { emitEnquiryCreated } = require("../services/agentEvents");
 
 const validateTarget = async ({ property_id, house_id }) => {
   if (!property_id && !house_id) return "A property_id or house_id is required";
@@ -16,7 +18,24 @@ const createEnquiry = async (req, res) => {
     if (!full_name || !email || !phone || !message) return res.status(400).json({ success: false, message: "Name, email, phone, and message are required" });
     const targetError = await validateTarget({ property_id, house_id });
     if (targetError) return res.status(400).json({ success: false, message: targetError });
-    const enquiry = await Enquiry.create({ ...req.body, user_id: req.user?._id });
+    const listing = property_id ? await Property.findById(property_id) : await House.findById(house_id);
+    // If a listing has a Haven agent, make them responsible from the first
+    // enquiry so the delegated agent route cannot see unrelated messages.
+    const assignedAgent = listing?.agent_id ? await User.findOne({ _id: listing.agent_id, is_active: true }) : null;
+    const enquiry = await Enquiry.create({
+      ...req.body,
+      user_id: req.user?._id,
+      assigned_agent_id: assignedAgent?._id || null,
+      conversation: [{ direction: "inbound", channel: "in_app", message }],
+    });
+
+    const landlord = listing?.landlord_id && await User.findOne({ _id: listing.landlord_id, is_active: true });
+    const responsibleUser = assignedAgent || landlord;
+    const activeRole = assignedAgent ? "agent" : (userRoles(landlord).includes("landlord") ? "landlord" : null);
+    // Do not delay or fail the visitor's successful enquiry if the assistant
+    // service is offline. The event contains no customer contact details; the
+    // assistant must read the scoped record through the Agent API.
+    void emitEnquiryCreated({ enquiry, responsibleUser, activeRole });
     res.status(201).json({ success: true, message: "Enquiry created successfully", data: enquiry });
   } catch (error) {
     res.status(400).json({ success: false, message: "Failed to create enquiry", error: error.message });

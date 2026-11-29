@@ -2,7 +2,10 @@ const mongoose = require("mongoose");
 
 const agentIdempotencyKeySchema = new mongoose.Schema({
   api_key_id: { type: mongoose.Schema.Types.ObjectId, ref: "AgentApiKey", required: true },
-  acting_user_id: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+  // Guest viewing requests have no authenticated Haven account. `null` is a
+  // valid idempotency actor for those requests; the agent key and operation
+  // remain part of the unique key.
+  acting_user_id: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
   operation: { type: String, required: true },
   key_hash: { type: String, required: true },
   state: { type: String, enum: ["processing", "completed"], default: "processing" },

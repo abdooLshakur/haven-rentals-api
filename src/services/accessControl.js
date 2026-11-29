@@ -12,10 +12,10 @@ const activeRoleFor = (user, requestedRole) => {
 };
 
 const permissionsFor = (role) => ({
-  tenant: ["listings:read:public", "viewings:read:own", "applications:read:own", "maintenance:read:own", "enquiries:read:own"],
-  landlord: ["listings:read:own", "enquiries:read:own_properties", "enquiries:write:own_properties", "viewings:read:own_properties", "viewings:propose_reschedule:own_properties", "applications:read:own_properties", "maintenance:read:own_properties", "marketing:drafts:own_properties"],
-  agent: ["listings:read:assigned", "enquiries:read:assigned", "viewings:read:assigned", "viewings:propose_reschedule:assigned", "maintenance:read:assigned"],
-  admin: ["listings:read:platform", "enquiries:read:platform", "enquiries:write:platform", "viewings:read:platform", "viewings:propose_reschedule:platform", "applications:read:platform", "maintenance:read:platform", "marketing:drafts:platform"],
+  tenant: ["listings:read:public", "viewings:read:own", "viewings:create:own", "applications:read:own", "maintenance:read:own", "enquiries:read:own"],
+  landlord: ["listings:read:own", "enquiries:read:own_properties", "enquiries:write:own_properties", "enquiries:reply:own_properties", "viewings:read:own_properties", "viewings:create:own_properties", "viewings:propose_reschedule:own_properties", "applications:read:own_properties", "maintenance:read:own_properties", "marketing:drafts:own_properties"],
+  agent: ["listings:read:assigned", "enquiries:read:assigned", "enquiries:reply:assigned", "viewings:read:assigned", "viewings:create:assigned", "viewings:propose_reschedule:assigned", "maintenance:read:assigned"],
+  admin: ["listings:read:platform", "enquiries:read:platform", "enquiries:write:platform", "enquiries:reply:platform", "viewings:read:platform", "viewings:create:platform", "viewings:propose_reschedule:platform", "applications:read:platform", "maintenance:read:platform", "marketing:drafts:platform"],
 }[role] || []);
 
 const verifiedContext = (user, requestedRole) => {

@@ -20,7 +20,7 @@ const accounts = {
   admin: "admin@haven-staging.test",
   staff: "seyi.staff@haven-staging.test",
 };
-const allScopes = ["properties:read", "enquiries:read", "enquiries:write", "viewings:read", "viewings:propose_reschedule", "applications:read", "maintenance:read", "marketing:drafts"];
+const allScopes = ["properties:read", "enquiries:read", "enquiries:write", "enquiries:reply", "viewings:read", "viewings:create", "viewings:propose_reschedule", "applications:read", "maintenance:read", "marketing:drafts"];
 let passed = 0;
 let failed = 0;
 
@@ -68,6 +68,14 @@ const delegation = async (token, active_role, agent_key_id) => {
     const noDelegation = await call("/api/v1/agent/enquiries", { headers: { "X-Agent-API-Key": agentKey.key } });
     check(noDelegation.status === 401, "private Agent data rejects a missing user delegation");
 
+    const cedarListing = publicListings.body.data?.find((item) => item.name === "Cedar Court" && item.listing_kind === "property");
+    const viewingTime = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+    const guestViewingKey = crypto.randomUUID();
+    const guestViewingBody = { property_id: cedarListing?._id, scheduled_at: viewingTime, full_name: "Staging Guest", email: "guest@haven-staging.test", phone: "+2348030000000", note: "Fictional staging request" };
+    const guestViewing = await call("/api/v1/agent/viewing-requests", { method: "POST", headers: { "X-Agent-API-Key": agentKey.key, "Idempotency-Key": guestViewingKey }, body: guestViewingBody });
+    const guestViewingRetry = await call("/api/v1/agent/viewing-requests", { method: "POST", headers: { "X-Agent-API-Key": agentKey.key, "Idempotency-Key": guestViewingKey }, body: guestViewingBody });
+    check(guestViewing.status === 201 && guestViewing.body.data?.status === "requested" && guestViewingRetry.status === 201 && guestViewingRetry.body.data?.viewing_id === guestViewing.body.data?.viewing_id, "guest creates an idempotent requested viewing without private access");
+
     const delegated = {};
     for (const [name, session] of Object.entries(sessions)) delegated[name] = await delegation(session.access_token, session.user.role, agentKey.id);
     const agentHeaders = (name, extra = {}) => ({ "X-Agent-API-Key": agentKey.key, "X-Haven-Delegation": delegated[name], ...extra });
@@ -85,6 +93,12 @@ const delegation = async (token, active_role, agent_key_id) => {
 
     const forbiddenUpdate = await call(`/api/v1/agent/enquiries/${cedarEnquiry?._id}`, { method: "PATCH", headers: agentHeaders("landlordB", { "Idempotency-Key": crypto.randomUUID() }), body: { status: "contacted" } });
     check(forbiddenUpdate.status === 404, "Landlord B cannot update Landlord A enquiry by guessed ID");
+
+    const replyKey = crypto.randomUUID();
+    const replyBody = { message: "This is a fictional staging reply from the authorized property team.", channel: "in_app" };
+    const firstReply = await call(`/api/v1/agent/enquiries/${cedarEnquiry?._id}/replies`, { method: "POST", headers: agentHeaders("landlordA", { "Idempotency-Key": replyKey }), body: replyBody });
+    const repeatedReply = await call(`/api/v1/agent/enquiries/${cedarEnquiry?._id}/replies`, { method: "POST", headers: agentHeaders("landlordA", { "Idempotency-Key": replyKey }), body: replyBody });
+    check(firstReply.status === 201 && repeatedReply.status === 201 && firstReply.body.data?.reply_id === repeatedReply.body.data?.reply_id, "authorized landlord sends an idempotent enquiry reply");
 
     const staffApplications = await call("/api/v1/agent/applications", { headers: agentHeaders("staff") });
     check(staffApplications.status === 403, "Restricted staff cannot read applications without a role permission");

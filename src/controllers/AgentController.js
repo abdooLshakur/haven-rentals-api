@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const mongoose = require("mongoose");
 const AgentApiKey = require("../models/AgentApiKey");
 const AgentAuditLog = require("../models/AgentAuditLog");
 const AgentDraft = require("../models/AgentDraft");
@@ -10,10 +11,12 @@ const RentalApplication = require("../models/RentalApplication");
 const MaintenanceRequest = require("../models/MaintenanceRequest");
 const Lease = require("../models/Lease");
 const { hashKey } = require("../middleware/agentAuth");
+const { createNotification } = require("../services/notifications");
+const { sendEmail } = require("../services/email");
 
 const AVAILABLE_SCOPES = [
   "properties:read", "enquiries:read", "enquiries:write", "viewings:read",
-  "viewings:propose_reschedule", "applications:read", "maintenance:read", "marketing:drafts",
+  "viewings:create", "viewings:propose_reschedule", "enquiries:reply", "applications:read", "maintenance:read", "marketing:drafts",
 ];
 
 const applyListingIntentFilter = (filter, intent) => {
@@ -79,6 +82,27 @@ const maintenanceFilterFor = async (req) => {
   return { lease_id: { $in: leases.map((lease) => lease._id) } };
 };
 
+const cleanText = (value, maximum) => typeof value === "string" ? value.trim().slice(0, maximum) : "";
+const validEmail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+const validPhone = (value) => /^[+()\d\s-]{7,30}$/.test(value);
+const escapeEmailHtml = (value) => String(value || "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[character]);
+
+const availableViewingListing = async ({ property_id, house_id }) => {
+  if ((property_id && house_id) || (!property_id && !house_id)) return null;
+  if (!mongoose.isValidObjectId(property_id || house_id)) return null;
+  if (property_id) return Property.findOne({ _id: property_id, status: "available", listing_intent: { $ne: "sale" } });
+  return House.findOne({ _id: house_id, status: "available", listing_intent: { $ne: "sale" } });
+};
+
+const canCreateViewingForListing = async (req, listing) => {
+  const role = actorRole(req);
+  if (role === "tenant") return true;
+  if (role === "admin") return true;
+  if (role === "landlord") return listing.landlord_id?.toString() === req.delegatedUser._id.toString();
+  if (role === "agent") return listing.agent_id?.toString() === req.delegatedUser._id.toString();
+  return false;
+};
+
 const listKeys = async (req, res) => {
   const keys = await AgentApiKey.find({ created_by: req.user._id }).select("-key_hash").sort({ createdAt: -1 });
   res.json({ success: true, data: keys, available_scopes: AVAILABLE_SCOPES });
@@ -119,7 +143,7 @@ const revokeKey = async (req, res) => {
   res.json({ success: true, message: "Agent API key revoked" });
 };
 
-const agentCapabilities = async (req, res) => res.json({ success: true, data: { scopes: req.agentKey.scopes, safeguards: ["No payment approval", "No account management", "No outbound marketing sends", "All agent calls are audited"] } });
+const agentCapabilities = async (req, res) => res.json({ success: true, data: { scopes: req.agentKey.scopes, safeguards: ["No payment approval", "No account management", "No outbound marketing sends", "Customer enquiry replies require scoped delegated authority", "All agent calls are audited"] } });
 
 const listProperties = async (req, res) => {
   const { page, limit } = pagination(req.query);
@@ -207,6 +231,89 @@ const proposeReschedule = async (req, res) => {
   res.json({ success: true, message: "Reschedule proposed. The tenant must accept it.", data: viewing });
 };
 
+const createViewingRequest = async (req, res) => {
+  const { property_id, house_id } = req.body;
+  const scheduled = new Date(req.body.scheduled_at);
+  if (Number.isNaN(scheduled.getTime()) || scheduled <= new Date()) {
+    return res.status(400).json({ success: false, message: "A future scheduled_at date and time is required" });
+  }
+  if (scheduled > new Date(Date.now() + 366 * 24 * 60 * 60 * 1000)) {
+    return res.status(400).json({ success: false, message: "Viewing time must be within the next 12 months" });
+  }
+  const listing = await availableViewingListing({ property_id, house_id });
+  if (!listing) return res.status(404).json({ success: false, message: "An available rental property was not found" });
+
+  const signedInVisitor = req.delegatedUser;
+  const role = actorRole(req);
+  if (signedInVisitor && !req.delegatedContext.permissions.some((permission) => permission === "viewings:create" || permission.startsWith("viewings:create:"))) {
+    return res.status(403).json({ success: false, message: "The delegated user does not have permission to create viewings" });
+  }
+  if (signedInVisitor && !(await canCreateViewingForListing(req, listing))) {
+    return res.status(404).json({ success: false, message: "An available rental property was not found" });
+  }
+  // A tenant requests for themselves; staff-side roles can create an assisted
+  // request for a visitor only within their authorized listing boundary.
+  const selfBooking = role === "tenant";
+  const fullName = selfBooking ? `${signedInVisitor.first_name} ${signedInVisitor.last_name}`.trim() : cleanText(req.body.full_name, 120);
+  const email = selfBooking ? signedInVisitor.email : cleanText(req.body.email, 254).toLowerCase();
+  const phone = selfBooking ? signedInVisitor.phone : cleanText(req.body.phone, 30);
+  if (fullName.length < 2 || !validEmail(email) || !validPhone(phone)) {
+    return res.status(400).json({ success: false, message: "A valid full_name, email, and phone are required for a viewing request" });
+  }
+
+  const appointment = await ViewingAppointment.create({
+    ...(property_id ? { property_id: listing._id } : { house_id: listing._id }),
+    full_name: fullName,
+    email,
+    phone,
+    client_id: selfBooking ? signedInVisitor._id : null,
+    scheduled_at: scheduled,
+    notes: cleanText(req.body.note, 1000) || undefined,
+    status: "requested",
+  });
+  await createNotification(listing.landlord_id, "viewing_request", "New viewing request", `${appointment.full_name} requested a viewing.`, "/dashboard/viewings");
+  await audit(req, "viewings.create", "success", { type: "viewing", id: appointment._id }, { property_id: property_id || null, house_id: house_id || null, scheduled_at: appointment.scheduled_at, visitor_type: selfBooking ? "tenant" : (signedInVisitor ? "assisted" : "guest") });
+  res.status(201).json({ success: true, message: "Viewing request created. The property team must confirm it.", data: { viewing_id: appointment._id, status: appointment.status, property_id: appointment.property_id || null, house_id: appointment.house_id || null, scheduled_at: appointment.scheduled_at } });
+};
+
+const replyToEnquiry = async (req, res) => {
+  const message = cleanText(req.body.message, 4000);
+  const channel = cleanText(req.body.channel, 20);
+  if (!message || !["in_app", "email"].includes(channel)) {
+    return res.status(400).json({ success: false, message: "A message and channel of in_app or email are required" });
+  }
+  if (!["landlord", "agent", "admin"].includes(actorRole(req))) {
+    return res.status(403).json({ success: false, message: "This role cannot send enquiry replies" });
+  }
+  const enquiry = await Enquiry.findOne({ _id: req.params.id, ...(await enquiryFilterFor(req)) });
+  if (!enquiry) return res.status(404).json({ success: false, message: "Enquiry not found" });
+
+  let delivery = { status: "not_delivered", reason: "No matching Haven delivery channel is available" };
+  if (channel === "in_app") {
+    if (enquiry.user_id) {
+      await createNotification(enquiry.user_id, "enquiry_reply", "New reply to your enquiry", message, "/dashboard/enquiries");
+      delivery = { status: "delivered", reason: null };
+    } else {
+      delivery = { status: "not_delivered", reason: "This guest does not have an in-app Haven account" };
+    }
+  } else {
+    const result = await sendEmail({
+      to: enquiry.email,
+      subject: "Reply to your Haven enquiry",
+      text: `Hello ${enquiry.full_name},\n\n${message}\n\nHaven Rentals`,
+      html: `<p>Hello ${escapeEmailHtml(enquiry.full_name)},</p><p>${escapeEmailHtml(message).replace(/\n/g, "<br>")}</p><p>Haven Rentals</p>`,
+    });
+    delivery = result.sent ? { status: "delivered", reason: null } : { status: "not_delivered", reason: result.reason || "Email delivery failed" };
+  }
+
+  enquiry.conversation.push({ direction: "outbound", channel, message, delivery_status: delivery.status, delivery_reason: delivery.reason || undefined, sent_by_key_id: req.agentKey._id, sent_by_user_id: req.delegatedUser._id });
+  if (enquiry.status === "new") enquiry.status = "contacted";
+  await enquiry.save();
+  const latest = enquiry.conversation[enquiry.conversation.length - 1];
+  await audit(req, "enquiries.reply", "success", { type: "enquiry", id: enquiry._id }, { channel, delivery_status: delivery.status });
+  res.status(201).json({ success: true, message: delivery.status === "delivered" ? "Enquiry reply delivered" : "Enquiry reply saved but was not delivered", data: { enquiry_id: enquiry._id, reply_id: latest._id, channel, delivery_status: delivery.status, delivery_reason: delivery.reason || null, sent_at: latest.sent_at } });
+};
+
 const listApplications = async (req, res) => {
   const { page, limit } = pagination(req.query);
   const filter = await applicationFilterFor(req);
@@ -241,4 +348,4 @@ const createDraft = async (req, res) => {
   res.status(201).json({ success: true, message: "Draft saved for human approval. Nothing has been sent.", data: draft });
 };
 
-module.exports = { AVAILABLE_SCOPES, listKeys, listAuditLogs, createKey, revokeKey, agentCapabilities, listProperties, listEnquiries, updateEnquiry, listViewings, proposeReschedule, listApplications, listMaintenance, createDraft };
+module.exports = { AVAILABLE_SCOPES, listKeys, listAuditLogs, createKey, revokeKey, agentCapabilities, listProperties, listEnquiries, updateEnquiry, listViewings, createViewingRequest, proposeReschedule, replyToEnquiry, listApplications, listMaintenance, createDraft };
