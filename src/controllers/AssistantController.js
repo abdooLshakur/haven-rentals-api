@@ -35,17 +35,22 @@ const assistantUi = (value) => {
         : null;
   if (!sourceItems) return null;
   const string = (field, max = 300) => typeof field === "string" ? field.trim().slice(0, max) : "";
-  const number = (field) => Number.isFinite(field) ? field : null;
-  const items = sourceItems.slice(0, 6).map((item) => ({
-    id: string(item?.id || item?._id, 100),
-    listing_kind: ["property", "house"].includes(item?.listing_kind) ? item.listing_kind : "property",
-    name: string(item?.name, 120), type: string(item?.type, 60), location: string(item?.location, 200),
-    image: string(item?.image || item?.images?.[0], 1000), description: string(item?.description, 700),
-    bedrooms: number(item?.bedrooms), bathrooms: number(item?.bathrooms), valuation: number(item?.valuation),
-    currency: string(item?.currency, 10) || "NGN", listing_intent: item?.listing_intent === "sale" ? "sale" : "rent",
-    price_period: ["monthly", "annual", "one_time"].includes(item?.price_period) ? item.price_period : "annual",
-    property_page_url: string(item?.property_page_url, 1000),
-  })).filter((item) => item.id && item.name);
+  const number = (field) => Number.isFinite(Number(field)) ? Number(field) : null;
+  const items = sourceItems.slice(0, 6).map((item) => {
+    const listing = item?.listing && typeof item.listing === "object" ? { ...item, ...item.listing } : item || {};
+    const address = listing.address && typeof listing.address === "object" ? listing.address : {};
+    const location = listing.location || listing.location_name || address.formatted_address || [address.area, address.city, address.state].filter(Boolean).join(", ");
+    return {
+      id: string(listing.id || listing._id || listing.property_id || listing.house_id || listing.listing_id, 100),
+      listing_kind: ["property", "house"].includes(listing.listing_kind || listing.kind) ? (listing.listing_kind || listing.kind) : "property",
+      name: string(listing.name || listing.title || listing.property_name, 120), type: string(listing.type || listing.property_type, 60), location: string(location, 200),
+      image: string(listing.image || listing.image_url || listing.photo_url || listing.images?.[0], 1000), description: string(listing.description || listing.summary, 700),
+      bedrooms: number(listing.bedrooms), bathrooms: number(listing.bathrooms), valuation: number(listing.valuation ?? listing.price ?? listing.amount),
+      currency: string(listing.currency, 10) || "NGN", listing_intent: listing.listing_intent === "sale" || listing.intent === "sale" ? "sale" : "rent",
+      price_period: ["monthly", "annual", "one_time"].includes(listing.price_period) ? listing.price_period : "annual",
+      property_page_url: string(listing.property_page_url || listing.url, 1000),
+    };
+  }).filter((item) => item.id && item.name);
   return items.length ? { type: "property_cards", items } : null;
 };
 
@@ -140,7 +145,9 @@ const externalReply = async ({ conversation, message, user }) => {
     }
     console.info(`[haven-assistant-proxy] Upstream response accepted from ${endpointOrigin}.`);
     const reply = body.reply.slice(0, 4000);
-    return { reply, ui: assistantUi(body.ui) || await cardsFromAgentReply(reply), preview: false };
+    const directUi = assistantUi(body.ui);
+    if (body.ui) console.info(`[haven-assistant-proxy] Structured card response received; rendered_cards=${directUi?.items?.length || 0}.`);
+    return { reply, ui: directUi || await cardsFromAgentReply(reply), preview: false };
   } catch (error) {
     console.error(`[haven-assistant-proxy] Upstream request failed for ${endpointOrigin}: ${error.name || "Error"} ${error.message || ""}`);
     throw error;
