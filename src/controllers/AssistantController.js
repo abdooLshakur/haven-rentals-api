@@ -22,10 +22,21 @@ const previewReply = (message, context) => {
 };
 
 const assistantUi = (value) => {
-  if (!value || typeof value !== "object" || value.type !== "property_cards" || !Array.isArray(value.items)) return null;
+  if (!value || typeof value !== "object") return null;
+  // Accept both Haven's original envelope and the Python team's concise
+  // `ui.property_cards` response. The values are still normalized here so an
+  // upstream response can never inject arbitrary browser UI.
+  const sourceItems = Array.isArray(value.property_cards)
+    ? value.property_cards
+    : Array.isArray(value.property_cards?.items)
+      ? value.property_cards.items
+      : value.type === "property_cards" && Array.isArray(value.items)
+        ? value.items
+        : null;
+  if (!sourceItems) return null;
   const string = (field, max = 300) => typeof field === "string" ? field.trim().slice(0, max) : "";
   const number = (field) => Number.isFinite(field) ? field : null;
-  const items = value.items.slice(0, 6).map((item) => ({
+  const items = sourceItems.slice(0, 6).map((item) => ({
     id: string(item?.id || item?._id, 100),
     listing_kind: ["property", "house"].includes(item?.listing_kind) ? item.listing_kind : "property",
     name: string(item?.name, 120), type: string(item?.type, 60), location: string(item?.location, 200),
