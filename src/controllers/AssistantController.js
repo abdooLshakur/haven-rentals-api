@@ -39,15 +39,15 @@ const assistantUi = (value) => {
 };
 
 // Compatibility layer: while the existing Python agent returns a normal
-// Markdown listing link, Haven enriches it into a safe visual property card.
-const cardsFromListingLinks = async (reply) => {
+// Markdown listing link (or names a listing in prose), Haven enriches it
+// into safe visual property cards. Only public, available listings are read.
+const cardsFromAgentReply = async (reply) => {
   const ids = [...String(reply || "").matchAll(/#\/home\/([a-f\d]{24})/gi)].map((match) => match[1]);
   const uniqueIds = [...new Set(ids)].slice(0, 6).filter((id) => mongoose.isValidObjectId(id));
-  if (!uniqueIds.length) return null;
-  const available = { _id: { $in: uniqueIds }, status: "available" };
+  const available = { status: "available" };
   const [properties, houses] = await Promise.all([
-    Property.find(available).select("name type location description bedrooms bathrooms valuation currency listing_intent price_period images"),
-    House.find(available).select("name location description bedrooms bathrooms valuation currency listing_intent price_period images"),
+    Property.find(uniqueIds.length ? { ...available, _id: { $in: uniqueIds } } : available).limit(uniqueIds.length ? 6 : 50).select("name type location description bedrooms bathrooms valuation currency listing_intent price_period images"),
+    House.find(uniqueIds.length ? { ...available, _id: { $in: uniqueIds } } : available).limit(uniqueIds.length ? 6 : 50).select("name location description bedrooms bathrooms valuation currency listing_intent price_period images"),
   ]);
   const toCard = (listing, listing_kind) => ({
     id: listing._id.toString(), listing_kind, name: listing.name, type: listing.type || "Home", location: listing.location,
@@ -58,7 +58,10 @@ const cardsFromListingLinks = async (reply) => {
     property_page_url: `${(process.env.PUBLIC_APP_URL || "https://haven-rentals-tau.vercel.app").replace(/\/$/, "")}/#/home/${listing._id}`,
   });
   const records = [...properties.map((item) => toCard(item, "property")), ...houses.map((item) => toCard(item, "house"))];
-  const items = uniqueIds.map((id) => records.find((item) => item.id === id)).filter(Boolean);
+  const lowerReply = String(reply || "").toLowerCase();
+  const linkedItems = uniqueIds.map((id) => records.find((item) => item.id === id)).filter(Boolean);
+  const namedItems = records.filter((item) => item.name && lowerReply.includes(item.name.toLowerCase()));
+  const items = [...linkedItems, ...namedItems.filter((item) => !linkedItems.some((linked) => linked.id === item.id))].slice(0, 6);
   return items.length ? { type: "property_cards", items } : null;
 };
 
@@ -126,7 +129,7 @@ const externalReply = async ({ conversation, message, user }) => {
     }
     console.info(`[haven-assistant-proxy] Upstream response accepted from ${endpointOrigin}.`);
     const reply = body.reply.slice(0, 4000);
-    return { reply, ui: assistantUi(body.ui) || await cardsFromListingLinks(reply), preview: false };
+    return { reply, ui: assistantUi(body.ui) || await cardsFromAgentReply(reply), preview: false };
   } catch (error) {
     console.error(`[haven-assistant-proxy] Upstream request failed for ${endpointOrigin}: ${error.name || "Error"} ${error.message || ""}`);
     throw error;
