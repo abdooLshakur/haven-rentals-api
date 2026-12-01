@@ -21,6 +21,16 @@ const previewReply = (message, context) => {
   return "Welcome to Haven. I can help you search available homes, understand renting or buying, and guide you through the next step.";
 };
 
+// A property search can involve the Python assistant, a scoped Haven Agent
+// API lookup, and a final model response. Keep this separate from ordinary
+// HTTP request limits, and cap it so a misconfigured upstream cannot hang a
+// Node worker forever.
+const assistantTimeoutMs = () => {
+  const configured = Number(process.env.AI_ASSISTANT_TIMEOUT_MS);
+  if (Number.isFinite(configured)) return Math.min(Math.max(configured, 15_000), 120_000);
+  return 120_000;
+};
+
 const assistantUi = (value) => {
   if (!value || typeof value !== "object") return null;
   // Accept both Haven's original envelope and the Python team's concise
@@ -127,7 +137,7 @@ const externalReply = async ({ conversation, message, user }) => {
   let endpointOrigin = "invalid URL";
   try { endpointOrigin = new URL(endpoint).origin; } catch (_) {}
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const timeout = setTimeout(() => controller.abort(), assistantTimeoutMs());
   try {
     const context = user && verifiedContext(user.user, user.activeRole);
     const delegation_token = user ? createDelegationToken(user.user, user.activeRole, null, conversation._id.toString()) : null;
