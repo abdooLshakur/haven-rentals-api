@@ -8,6 +8,8 @@ const contactMessageSchema = new mongoose.Schema(
     subject: { type: String, required: true, trim: true },
     message: { type: String, required: true, trim: true },
     status: { type: String, enum: ["new", "in_progress", "resolved"], default: "new", index: true },
+    support_delivery_status: { type: String, enum: ["pending", "delivered", "not_delivered", "not_configured"], default: "pending" },
+    acknowledgement_delivery_status: { type: String, enum: ["not_requested", "pending", "delivered", "not_delivered"], default: "not_requested" },
   },
   { timestamps: true }
 );
