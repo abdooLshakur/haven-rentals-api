@@ -2,6 +2,12 @@ const Maintenance = require("../models/MaintenanceRequest");
 const Lease = require("../models/Lease");
 const Favorite = require("../models/Favorite");
 const Notification = require("../models/Notification");
+const Property = require("../models/propertymodels");
+const House = require("../models/HouseModel");
+const Enquiry = require("../models/Enquiries");
+const ViewingAppointment = require("../models/TourModel");
+const RentalApplication = require("../models/RentalApplication");
+const Payment = require("../models/Payment");
 const { createNotification } = require("../services/notifications");
 
 const createMaintenance = async (req, res) => {
@@ -55,4 +61,50 @@ const markAllNotificationsRead = async (req, res) => {
   res.json({ success: true, data: { marked_read: result.modifiedCount } });
 };
 
-module.exports = { createMaintenance, listMaintenance, updateMaintenance, toggleFavorite, listFavorites, listNotifications, markNotificationRead, markAllNotificationsRead };
+const listingIdsForUser = async (user, role) => {
+  if (role === "admin") return null;
+  const query = role === "agent" ? { agent_id: user._id } : { landlord_id: user._id };
+  const [properties, houses] = await Promise.all([Property.find(query).select("_id"), House.find(query).select("_id")]);
+  return { properties: properties.map((item) => item._id), houses: houses.map((item) => item._id) };
+};
+const listingFilter = (ids) => !ids ? {} : { $or: [{ property_id: { $in: ids.properties } }, { house_id: { $in: ids.houses } }] };
+const statusCounts = async (Model, filter, statuses) => Object.fromEntries(await Promise.all(statuses.map(async (status) => [status, await Model.countDocuments({ ...filter, status })])));
+const listingStatusCounts = async (ids) => {
+  const records = await Promise.all(["available", "rented", "inactive"].map(async (status) => {
+    const propertyFilter = ids ? { _id: { $in: ids.properties }, status } : { status };
+    const houseFilter = ids ? { _id: { $in: ids.houses }, status } : { status };
+    const [properties, houses] = await Promise.all([Property.countDocuments(propertyFilter), House.countDocuments(houseFilter)]);
+    return [status, properties + houses];
+  }));
+  const total = ids ? ids.properties.length + ids.houses.length : await Promise.all([Property.countDocuments(), House.countDocuments()]).then(([properties, houses]) => properties + houses);
+  return { ...Object.fromEntries(records), total };
+};
+
+const dashboardAnalytics = async (req, res) => {
+  const role = req.activeRole || req.user.role;
+  const tenant = role === "tenant";
+  const ids = tenant ? null : await listingIdsForUser(req.user, role);
+  const related = listingFilter(ids);
+  const enquiryFilter = tenant ? { user_id: req.user._id } : role === "agent" ? { assigned_agent_id: req.user._id } : related;
+  const viewingFilter = tenant ? { client_id: req.user._id } : role === "agent" ? { agent_id: req.user._id } : related;
+  const applicationFilter = tenant ? { tenant_id: req.user._id } : related;
+  const maintenanceFilter = tenant ? { tenant_id: req.user._id } : role === "agent" ? { assigned_agent_id: req.user._id } : {};
+  const paymentFilter = tenant ? { tenant_id: req.user._id } : related;
+  const now = new Date();
+
+  const [propertyCounts, enquiryCounts, viewingCounts, applicationCounts, maintenanceCounts, paymentCounts, paidTotals, pendingTotals, upcomingViewings] = await Promise.all([
+    tenant ? Promise.resolve({ available: 0, rented: 0, inactive: 0, total: 0 }) : listingStatusCounts(ids),
+    statusCounts(Enquiry, enquiryFilter, ["new", "contacted", "qualified", "closed"]),
+    statusCounts(ViewingAppointment, viewingFilter, ["requested", "confirmed", "reschedule_proposed", "completed"]),
+    statusCounts(RentalApplication, applicationFilter, ["submitted", "under_review", "approved", "rejected"]),
+    statusCounts(Maintenance, maintenanceFilter, ["open", "assigned", "in_progress", "resolved"]),
+    statusCounts(Payment, paymentFilter, ["pending", "submitted", "paid", "overdue"]),
+    Payment.aggregate([{ $match: { ...paymentFilter, status: "paid", currency: "NGN" } }, { $group: { _id: null, amount: { $sum: "$amount" } } }]),
+    Payment.aggregate([{ $match: { ...paymentFilter, status: { $in: ["pending", "submitted", "overdue"] }, currency: "NGN" } }, { $group: { _id: null, amount: { $sum: "$amount" } } }]),
+    ViewingAppointment.countDocuments({ ...viewingFilter, scheduled_at: { $gte: now }, status: { $in: ["requested", "confirmed", "reschedule_proposed"] } }),
+  ]);
+
+  res.json({ success: true, data: { role, listings: propertyCounts, enquiries: enquiryCounts, viewings: { ...viewingCounts, upcoming: upcomingViewings }, applications: applicationCounts, maintenance: maintenanceCounts, payments: { ...paymentCounts, paid_amount_ngn: paidTotals[0]?.amount || 0, outstanding_amount_ngn: pendingTotals[0]?.amount || 0 } } });
+};
+
+module.exports = { createMaintenance, listMaintenance, updateMaintenance, toggleFavorite, listFavorites, listNotifications, markNotificationRead, markAllNotificationsRead, dashboardAnalytics };
