@@ -4,6 +4,10 @@ const House = require("../models/HouseModel");
 const User = require("../models/UserModel");
 const { userRoles } = require("../services/accessControl");
 const { emitEnquiryCreated } = require("../services/agentEvents");
+const { createNotification } = require("../services/notifications");
+const { sendEmail } = require("../services/email");
+
+const escapeHtml = (value) => String(value || "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[character]);
 
 const validateTarget = async ({ property_id, house_id }) => {
   if (!property_id && !house_id) return "A property_id or house_id is required";
@@ -81,4 +85,48 @@ const updateEnquiry = async (req, res) => {
   res.json({ success: true, message: "Enquiry updated successfully", data: enquiry });
 };
 
-module.exports = { createEnquiry, listEnquiries, updateEnquiry };
+// Human replies use the same persisted conversation history and truthful
+// channel delivery status as agent replies, but remain ordinary account
+// actions rather than Agent API actions.
+const replyToEnquiry = async (req, res) => {
+  const enquiry = await Enquiry.findById(req.params.id);
+  if (!enquiry) return res.status(404).json({ success: false, message: "Enquiry not found" });
+  if (!(await canManageEnquiry(enquiry, req.user))) return res.status(404).json({ success: false, message: "Enquiry not found" });
+
+  const message = String(req.body.message || "").trim();
+  const channel = String(req.body.channel || "").trim();
+  if (!message || message.length > 4000 || !["in_app", "email"].includes(channel)) {
+    return res.status(400).json({ success: false, message: "Provide a reply of up to 4,000 characters and choose in_app or email" });
+  }
+
+  let delivery = { status: "not_delivered", reason: "No matching Haven delivery channel is available" };
+  if (channel === "in_app") {
+    if (enquiry.user_id) {
+      await createNotification(enquiry.user_id, "enquiry_reply", "New reply to your enquiry", message, "/dashboard/enquiries");
+      delivery = { status: "delivered", reason: null };
+    } else {
+      delivery = { status: "not_delivered", reason: "This visitor does not have a linked Haven account" };
+    }
+  } else {
+    const result = await sendEmail({
+      to: enquiry.email,
+      subject: "Reply to your Haven enquiry",
+      text: `Hello ${enquiry.full_name},\n\n${message}\n\nHaven Rentals`,
+      html: `<p>Hello ${escapeHtml(enquiry.full_name)},</p><p>${escapeHtml(message).replace(/\n/g, "<br>")}</p><p>Haven Rentals</p>`,
+    });
+    delivery = result.sent ? { status: "delivered", reason: null } : { status: "not_delivered", reason: result.reason || "Email delivery failed" };
+  }
+
+  enquiry.conversation.push({
+    direction: "outbound", channel, message,
+    delivery_status: delivery.status,
+    delivery_reason: delivery.reason || undefined,
+    sent_by_user_id: req.user._id,
+  });
+  if (enquiry.status === "new") enquiry.status = "contacted";
+  await enquiry.save();
+  const reply = enquiry.conversation[enquiry.conversation.length - 1];
+  res.status(201).json({ success: true, message: delivery.status === "delivered" ? "Reply delivered" : "Reply saved but was not delivered", data: { enquiry_id: enquiry._id, reply_id: reply._id, channel, delivery_status: delivery.status, delivery_reason: delivery.reason || null, sent_at: reply.sent_at } });
+};
+
+module.exports = { createEnquiry, listEnquiries, updateEnquiry, replyToEnquiry };
