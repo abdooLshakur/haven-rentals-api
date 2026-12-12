@@ -50,5 +50,9 @@ const markNotificationRead = async (req, res) => {
   if (!notification) return res.status(404).json({ success: false, message: "Notification not found" });
   res.json({ success: true, data: notification });
 };
+const markAllNotificationsRead = async (req, res) => {
+  const result = await Notification.updateMany({ recipient_id: req.user._id, is_read: false }, { is_read: true });
+  res.json({ success: true, data: { marked_read: result.modifiedCount } });
+};
 
-module.exports = { createMaintenance, listMaintenance, updateMaintenance, toggleFavorite, listFavorites, listNotifications, markNotificationRead };
+module.exports = { createMaintenance, listMaintenance, updateMaintenance, toggleFavorite, listFavorites, listNotifications, markNotificationRead, markAllNotificationsRead };
