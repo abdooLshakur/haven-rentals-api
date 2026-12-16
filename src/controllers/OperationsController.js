@@ -88,7 +88,8 @@ const dashboardAnalytics = async (req, res) => {
   const enquiryFilter = tenant ? { user_id: req.user._id } : role === "agent" ? { assigned_agent_id: req.user._id } : related;
   const viewingFilter = tenant ? { client_id: req.user._id } : role === "agent" ? { agent_id: req.user._id } : related;
   const applicationFilter = tenant ? { tenant_id: req.user._id } : related;
-  const maintenanceFilter = tenant ? { tenant_id: req.user._id } : role === "agent" ? { assigned_agent_id: req.user._id } : {};
+  const landlordLeases = role === "landlord" ? await Lease.find({ landlord_id: req.user._id }).select("_id") : [];
+  const maintenanceFilter = tenant ? { tenant_id: req.user._id } : role === "agent" ? { assigned_agent_id: req.user._id } : role === "landlord" ? { lease_id: { $in: landlordLeases.map((lease) => lease._id) } } : {};
   const paymentFilter = tenant ? { tenant_id: req.user._id } : related;
   const now = new Date();
 
